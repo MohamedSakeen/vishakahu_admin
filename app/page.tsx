@@ -1,6 +1,6 @@
 'use client';
 import React, { useEffect, useState, useRef } from 'react';
-import type { StudentRegistration } from '../lib/supabase';
+import type { StudentRegistration } from '../lib/types';
 import { Users, Image as ImageIcon, Trash2, Download, Upload, RefreshCw, CheckCircle, AlertCircle, Lock, LogOut, ShieldAlert, Plus, Pin, X, MoreVertical, Eye, EyeOff } from 'lucide-react';
 import { CldUploadWidget } from 'next-cloudinary';
 
@@ -398,7 +398,7 @@ export default function AdminPage() {
   }
 
   // Delete registration row via secure server route
-  async function handleDeleteRegistration(id: number) {
+  async function handleDeleteRegistration(id: string | number) {
     showConfirm({
       title: 'Delete Student Registration',
       message: 'Are you sure you want to delete this student registration record? This action cannot be undone.',
@@ -407,7 +407,7 @@ export default function AdminPage() {
       isDestructive: true,
       onConfirm: async () => {
         try {
-          const res = await fetch(`/api/admin/registrations?id=${id}`, { method: 'DELETE' });
+          const res = await fetch(`/api/admin/registrations?id=${encodeURIComponent(String(id))}`, { method: 'DELETE' });
           const json = await res.json().catch(() => ({}));
           if (res.ok && json.success) {
             setRegistrations(prev => prev.filter(r => r.id !== id));
@@ -872,7 +872,7 @@ export default function AdminPage() {
                   <p className="text-neutral-500 text-xs mt-1 max-w-md mx-auto">{regError}</p>
                   {regError.includes('student_registrations') && (
                     <p className="text-neutral-600 text-xs mt-3 bg-neutral-950 p-3 rounded border border-neutral-800 font-mono inline-block text-left">
-                      💡 Ensure table <span className="text-white">student_registrations</span> is created in Supabase.
+                      💡 Ensure collection <span className="text-white">student_registrations</span> is configured in MongoDB.
                     </p>
                   )}
                 </div>

@@ -1,7 +1,9 @@
+import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { verifySessionToken, COOKIE_NAME } from '@/lib/auth';
-import { supabaseAdmin } from '@/lib/supabase-server';
+import { COLLECTIONS, getDb } from '@/lib/mongodb';
+import type { GalleryCategory } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -26,19 +28,18 @@ export async function GET() {
   }
 
   try {
-    const { data, error } = await supabaseAdmin
-      .from('gallery_categories')
-      .select('*')
-      .order('created_at', { ascending: true });
+    const db = await getDb();
+    const data = await db
+      .collection<GalleryCategory>(COLLECTIONS.GALLERY_CATEGORIES)
+      .find({}, { projection: { _id: 0 } })
+      .sort({ created_at: 1 })
+      .toArray();
 
-    if (error) {
-      console.error('[Admin DB Error] Failed to fetch categories:', error.message);
-      return NextResponse.json({ error: 'Database query failed.' }, { status: 500, headers: NO_CACHE_HEADERS });
-    }
-
-    return NextResponse.json({ data: data || [] }, { headers: NO_CACHE_HEADERS });
-  } catch (err: any) {
-    return NextResponse.json({ error: 'Server error fetching categories.' }, { status: 500, headers: NO_CACHE_HEADERS });
+    return NextResponse.json({ data }, { headers: NO_CACHE_HEADERS });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[Admin DB Error] Failed to fetch categories:', msg);
+    return NextResponse.json({ error: 'Database query failed.' }, { status: 500, headers: NO_CACHE_HEADERS });
   }
 }
 
@@ -57,20 +58,26 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Valid category name is required.' }, { status: 400 });
     }
 
-    const { data, error } = await supabaseAdmin
-      .from('gallery_categories')
-      .insert({ name })
-      .select()
-      .single();
+    const db = await getDb();
+    const record: GalleryCategory = {
+      id: crypto.randomUUID(),
+      name,
+      created_at: new Date().toISOString(),
+    };
 
-    if (error) {
-      console.error('[Admin DB Error] Insert category failed:', error.message);
-      return NextResponse.json({ error: 'Failed to create category.' }, { status: 500 });
+    await db
+      .collection<GalleryCategory>(COLLECTIONS.GALLERY_CATEGORIES)
+      .insertOne(record);
+
+    return NextResponse.json({ success: true, data: record });
+  } catch (err: unknown) {
+    const code = (err as { code?: number })?.code;
+    if (code === 11000) {
+      return NextResponse.json({ error: 'Category already exists.' }, { status: 409 });
     }
-
-    return NextResponse.json({ success: true, data });
-  } catch (err: any) {
-    return NextResponse.json({ error: 'Server error creating category.' }, { status: 500 });
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[Admin DB Error] Insert category failed:', msg);
+    return NextResponse.json({ error: 'Failed to create category.' }, { status: 500 });
   }
 }
 
@@ -89,25 +96,22 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ error: 'Category name is required.' }, { status: 400 });
     }
 
+    const db = await getDb();
+
     // 1. Move existing images to 'unlabeled'
-    await supabaseAdmin
-      .from('gallery_images')
-      .update({ category: 'unlabeled' })
-      .eq('category', categoryName);
+    await db
+      .collection(COLLECTIONS.GALLERY_IMAGES)
+      .updateMany({ category: categoryName }, { $set: { category: 'unlabeled' } });
 
-    // 2. Delete category row
-    const { error } = await supabaseAdmin
-      .from('gallery_categories')
-      .delete()
-      .eq('name', categoryName);
-
-    if (error) {
-      console.error('[Admin DB Error] Delete category failed:', error.message);
-      return NextResponse.json({ error: 'Failed to delete category.' }, { status: 500 });
-    }
+    // 2. Delete category document
+    await db
+      .collection<GalleryCategory>(COLLECTIONS.GALLERY_CATEGORIES)
+      .deleteOne({ name: categoryName });
 
     return NextResponse.json({ success: true });
-  } catch (err: any) {
-    return NextResponse.json({ error: 'Server error deleting category.' }, { status: 500 });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[Admin DB Error] Delete category failed:', msg);
+    return NextResponse.json({ error: 'Failed to delete category.' }, { status: 500 });
   }
 }

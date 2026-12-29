@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { verifySessionToken, COOKIE_NAME } from '@/lib/auth';
-import { supabaseAdmin } from '@/lib/supabase-server';
+import { COLLECTIONS, getDb } from '@/lib/mongodb';
+import type { StudentRegistration } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -26,19 +27,18 @@ export async function GET() {
   }
 
   try {
-    const { data, error } = await supabaseAdmin
-      .from('student_registrations')
-      .select('*')
-      .order('created_at', { ascending: false });
+    const db = await getDb();
+    const data = await db
+      .collection<StudentRegistration>(COLLECTIONS.STUDENT_REGISTRATIONS)
+      .find({}, { projection: { _id: 0 } })
+      .sort({ created_at: -1 })
+      .toArray();
 
-    if (error) {
-      console.error('[Admin DB Error] Failed to fetch registrations:', error.message);
-      return NextResponse.json({ error: 'Database query failed.' }, { status: 500, headers: NO_CACHE_HEADERS });
-    }
-
-    return NextResponse.json({ data: data || [] }, { headers: NO_CACHE_HEADERS });
-  } catch (err: any) {
-    return NextResponse.json({ error: 'Server error fetching registrations.' }, { status: 500, headers: NO_CACHE_HEADERS });
+    return NextResponse.json({ data }, { headers: NO_CACHE_HEADERS });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[Admin DB Error] Failed to fetch registrations:', msg);
+    return NextResponse.json({ error: 'Database query failed.' }, { status: 500, headers: NO_CACHE_HEADERS });
   }
 }
 
@@ -51,25 +51,26 @@ export async function DELETE(req: Request) {
 
   try {
     const { searchParams } = new URL(req.url);
-    const idParam = searchParams.get('id');
-    const id = idParam ? parseInt(idParam, 10) : null;
+    const idParam = searchParams.get('id')?.trim();
 
-    if (!id || isNaN(id)) {
+    if (!idParam) {
       return NextResponse.json({ error: 'Valid registration ID is required.' }, { status: 400 });
     }
 
-    const { error } = await supabaseAdmin
-      .from('student_registrations')
-      .delete()
-      .eq('id', id);
+    const db = await getDb();
+    const numericId = Number(idParam);
+    const filter = Number.isInteger(numericId) && String(numericId) === idParam
+      ? { $or: [{ id: idParam }, { id: numericId }] }
+      : { id: idParam };
 
-    if (error) {
-      console.error('[Admin DB Error] Failed to delete registration:', error.message);
-      return NextResponse.json({ error: 'Failed to delete record.' }, { status: 500 });
-    }
+    await db
+      .collection<StudentRegistration>(COLLECTIONS.STUDENT_REGISTRATIONS)
+      .deleteOne(filter);
 
     return NextResponse.json({ success: true });
-  } catch (err: any) {
-    return NextResponse.json({ error: 'Server error processing deletion.' }, { status: 500 });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[Admin DB Error] Failed to delete registration:', msg);
+    return NextResponse.json({ error: 'Failed to delete record.' }, { status: 500 });
   }
 }

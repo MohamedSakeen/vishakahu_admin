@@ -1,7 +1,9 @@
+import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import { verifySessionToken, COOKIE_NAME } from '@/lib/auth';
-import { supabaseAdmin } from '@/lib/supabase-server';
+import { COLLECTIONS, getDb } from '@/lib/mongodb';
+import type { GalleryImage } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -26,20 +28,18 @@ export async function GET() {
   }
 
   try {
-    const { data, error } = await supabaseAdmin
-      .from('gallery_images')
-      .select('*')
-      .order('is_pinned', { ascending: false, nullsFirst: false })
-      .order('created_at', { ascending: false });
+    const db = await getDb();
+    const data = await db
+      .collection<GalleryImage>(COLLECTIONS.GALLERY_IMAGES)
+      .find({}, { projection: { _id: 0 } })
+      .sort({ is_pinned: -1, created_at: -1 })
+      .toArray();
 
-    if (error) {
-      console.error('[Admin DB Error] Failed to fetch gallery photos:', error.message);
-      return NextResponse.json({ error: 'Database query failed.' }, { status: 500, headers: NO_CACHE_HEADERS });
-    }
-
-    return NextResponse.json({ data: data || [] }, { headers: NO_CACHE_HEADERS });
-  } catch (err: any) {
-    return NextResponse.json({ error: 'Server error fetching gallery.' }, { status: 500, headers: NO_CACHE_HEADERS });
+    return NextResponse.json({ data }, { headers: NO_CACHE_HEADERS });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[Admin DB Error] Failed to fetch gallery photos:', msg);
+    return NextResponse.json({ error: 'Database query failed.' }, { status: 500, headers: NO_CACHE_HEADERS });
   }
 }
 
@@ -57,25 +57,26 @@ export async function POST(req: Request) {
     }
 
     const { public_id, secure_url, category } = body;
+    const db = await getDb();
 
-    const { data, error } = await supabaseAdmin
-      .from('gallery_images')
-      .insert({
-        public_id,
-        secure_url,
-        category: category || 'dojo',
-      })
-      .select()
-      .single();
+    const record: GalleryImage = {
+      id: crypto.randomUUID(),
+      public_id: String(public_id),
+      secure_url: String(secure_url),
+      category: category ? String(category) : 'dojo',
+      is_pinned: false,
+      created_at: new Date().toISOString(),
+    };
 
-    if (error) {
-      console.error('[Admin DB Error] Insert photo failed:', error.message);
-      return NextResponse.json({ error: 'Failed to record image upload.' }, { status: 500 });
-    }
+    await db
+      .collection<GalleryImage>(COLLECTIONS.GALLERY_IMAGES)
+      .insertOne(record);
 
-    return NextResponse.json({ success: true, data });
-  } catch (err: any) {
-    return NextResponse.json({ error: 'Server error saving image.' }, { status: 500 });
+    return NextResponse.json({ success: true, data: record });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[Admin DB Error] Insert photo failed:', msg);
+    return NextResponse.json({ error: 'Failed to record image upload.' }, { status: 500 });
   }
 }
 
@@ -93,24 +94,25 @@ export async function PATCH(req: Request) {
     }
 
     const { id, category, is_pinned } = body;
-    const updates: Record<string, any> = {};
+    const updates: Partial<GalleryImage> = {};
 
-    if (category !== undefined) updates.category = category;
+    if (category !== undefined) updates.category = String(category);
     if (is_pinned !== undefined) updates.is_pinned = Boolean(is_pinned);
 
-    const { error } = await supabaseAdmin
-      .from('gallery_images')
-      .update(updates)
-      .eq('id', id);
-
-    if (error) {
-      console.error('[Admin DB Error] Update photo failed:', error.message);
-      return NextResponse.json({ error: 'Failed to update image.' }, { status: 500 });
+    if (Object.keys(updates).length === 0) {
+      return NextResponse.json({ error: 'No fields to update.' }, { status: 400 });
     }
 
+    const db = await getDb();
+    await db
+      .collection<GalleryImage>(COLLECTIONS.GALLERY_IMAGES)
+      .updateOne({ id: String(id) }, { $set: updates });
+
     return NextResponse.json({ success: true });
-  } catch (err: any) {
-    return NextResponse.json({ error: 'Server error updating image.' }, { status: 500 });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[Admin DB Error] Update photo failed:', msg);
+    return NextResponse.json({ error: 'Failed to update image.' }, { status: 500 });
   }
 }
 
@@ -129,18 +131,15 @@ export async function DELETE(req: Request) {
       return NextResponse.json({ error: 'Image ID is required.' }, { status: 400 });
     }
 
-    const { error } = await supabaseAdmin
-      .from('gallery_images')
-      .delete()
-      .eq('id', id);
-
-    if (error) {
-      console.error('[Admin DB Error] Delete photo failed:', error.message);
-      return NextResponse.json({ error: 'Failed to delete image.' }, { status: 500 });
-    }
+    const db = await getDb();
+    await db
+      .collection<GalleryImage>(COLLECTIONS.GALLERY_IMAGES)
+      .deleteOne({ id: String(id) });
 
     return NextResponse.json({ success: true });
-  } catch (err: any) {
-    return NextResponse.json({ error: 'Server error deleting image.' }, { status: 500 });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[Admin DB Error] Delete photo failed:', msg);
+    return NextResponse.json({ error: 'Failed to delete image.' }, { status: 500 });
   }
 }
